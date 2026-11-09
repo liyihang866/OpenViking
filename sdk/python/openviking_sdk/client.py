@@ -4,9 +4,11 @@
 from __future__ import annotations
 
 import base64
+import contextlib
 import inspect
 import mimetypes
 import os
+import re
 import tempfile
 from enum import Enum
 from pathlib import Path
@@ -180,6 +182,38 @@ def _normalize_image_input(image: Any) -> str | list[str] | None:
     if path.is_file():
         return _image_to_data_uri(path.read_bytes(), path.name)
     return value
+
+
+# Matches a bracketed IPv6 literal used as a whole no_proxy entry, e.g.
+# "[::1]" or "[fd8b:4f84:7d32:99::1]". The trailing lookahead keeps entries
+# such as "[::1]:8080" untouched.
+_BRACKETED_IPV6_RE = re.compile(r"\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)\](?=[,\s]|$)")
+
+
+@contextlib.contextmanager
+def _sanitized_no_proxy_env():
+    """Temporarily strip brackets from IPv6 literals in no_proxy.
+
+    httpx 0.28 cannot parse bracketed IPv6 entries such as ``[::1]`` in
+    ``no_proxy``/``NO_PROXY`` and raises ``InvalidURL: Invalid port: ':1]'``
+    when a client is constructed with ``trust_env=True``. Bare IPv6
+    literals parse fine, so remove the brackets only while the client is
+    built and restore the original values afterwards. Proxy routing for
+    other hosts is left untouched.
+    """
+    originals: Dict[str, str] = {}
+    for key in ("no_proxy", "NO_PROXY"):
+        value = os.environ.get(key)
+        if value and "[" in value:
+            cleaned = _BRACKETED_IPV6_RE.sub(r"\1", value)
+            if cleaned != value:
+                originals[key] = value
+                os.environ[key] = cleaned
+    try:
+        yield
+    finally:
+        for key, value in originals.items():
+            os.environ[key] = value
 
 
 class VikingURI:
@@ -440,7 +474,8 @@ class AsyncHTTPClient:
         }
         if self._http_limits is not None:
             client_kwargs["limits"] = self._http_limits
-        self._http = httpx.AsyncClient(**client_kwargs)
+        with _sanitized_no_proxy_env():
+            self._http = httpx.AsyncClient(**client_kwargs)
         self._observer = _HTTPObserver(self)
 
     @staticmethod
