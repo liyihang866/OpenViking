@@ -5,15 +5,20 @@ from __future__ import annotations
 
 import base64
 import inspect
+import ipaddress
 import mimetypes
 import os
+import re
 import tempfile
+import threading
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -180,6 +185,85 @@ def _normalize_image_input(image: Any) -> str | list[str] | None:
     if path.is_file():
         return _image_to_data_uri(path.read_bytes(), path.name)
     return value
+
+
+# Matches a bracketed IPv6 literal in a no_proxy entry, with an optional
+# ":port" and/or "/prefix" suffix, e.g. "[::1]", "[::1]:8080" or
+# "[::1]/128". Only the bracketed address is kept: httpx cannot build an
+# IPv6 no_proxy mount from a bracketed literal, and a bare "::1:8080"
+# would be parsed as the different address ::1:8080. Dropping the port
+# widens the bypass to every port of that address, and dropping the
+# prefix widens it to the whole bracketed address (e.g. "[fe80::]/10"
+# becomes "fe80::"); both limitations are intentional.
+_BRACKETED_IPV6_ENTRY_RE = re.compile(
+    r"^\[(?P<address>[^\]]+)\](?::(?P<port>\d+))?(?:/(?P<prefix>\d+))?$"
+)
+
+# Serializes the sanitized retry in AsyncHTTPClient.initialize so two
+# retries cannot clobber each other's saved/cleaned environment. It does
+# not make the process environment safe for other threads: they can still
+# observe the temporary sanitized window while a retry is in flight.
+_NO_PROXY_RETRY_LOCK = threading.Lock()
+
+
+def _sanitize_no_proxy_entry(entry: str) -> str:
+    """Return the httpx-safe form of one no_proxy entry.
+
+    A bracketed IPv6 literal is returned bare (``[::1]`` -> ``::1``) so
+    httpx 0.25, 0.27 and 0.28 can parse it; anything else is returned unchanged,
+    including ``[localhost]`` and malformed entries such as ``[:]``. A
+    zone id is dropped before validation because ``ipaddress`` on Python
+    3.8 cannot parse it, so ``[fe80::1%eth0]`` becomes ``fe80::1``.
+    """
+    match = _BRACKETED_IPV6_ENTRY_RE.match(entry.strip())
+    if match is None:
+        return entry
+    address = match.group("address").split("%", 1)[0]
+    try:
+        ipaddress.IPv6Address(address)
+    except ValueError:
+        return entry
+    return address
+
+
+def _has_sanitizable_no_proxy() -> bool:
+    """Return True when a bracketed no_proxy entry would actually change."""
+    for key in ("no_proxy", "NO_PROXY"):
+        value = os.environ.get(key)
+        if value and "[" in value:
+            if any(_sanitize_no_proxy_entry(entry) != entry for entry in value.split(",")):
+                return True
+    return False
+
+
+@contextmanager
+def _sanitized_no_proxy_env() -> Iterator[None]:
+    """Temporarily strip brackets from IPv6 literals in no_proxy.
+
+    httpx 0.25, 0.27 and 0.28 cannot parse bracketed IPv6 entries such as ``[::1]``
+    in ``no_proxy``/``NO_PROXY`` and raises ``InvalidURL: Invalid port:
+    ':1]'`` when a client is constructed with ``trust_env=True``. Bare
+    IPv6 literals parse fine, so remove the brackets only while the
+    client is built and restore the original values afterwards. Proxy
+    routing for other hosts is left untouched.
+
+    Port and prefix suffixes are dropped (see ``_sanitize_no_proxy_entry``),
+    so a port-qualified entry bypasses the proxy for all ports of that
+    address, not just the one named.
+    """
+    originals: Dict[str, str] = {}
+    try:
+        for key in ("no_proxy", "NO_PROXY"):
+            value = os.environ.get(key)
+            if value and "[" in value:
+                cleaned = ",".join(_sanitize_no_proxy_entry(entry) for entry in value.split(","))
+                if cleaned != value:
+                    originals[key] = value
+                    os.environ[key] = cleaned
+        yield
+    finally:
+        for key, value in originals.items():
+            os.environ[key] = value
 
 
 class VikingURI:
@@ -440,7 +524,19 @@ class AsyncHTTPClient:
         }
         if self._http_limits is not None:
             client_kwargs["limits"] = self._http_limits
-        self._http = httpx.AsyncClient(**client_kwargs)
+        try:
+            self._http = httpx.AsyncClient(**client_kwargs)
+        except httpx.InvalidURL:
+            if not _has_sanitizable_no_proxy():
+                raise
+            # A bracketed IPv6 literal in no_proxy/NO_PROXY makes httpx
+            # fail while parsing the environment (httpx #3221). Retry
+            # once, only when sanitizing would change an entry, with the
+            # brackets stripped under a lock. The temporary change is
+            # process-wide; other threads may still observe it.
+            with _NO_PROXY_RETRY_LOCK:
+                with _sanitized_no_proxy_env():
+                    self._http = httpx.AsyncClient(**client_kwargs)
         self._observer = _HTTPObserver(self)
 
     @staticmethod
