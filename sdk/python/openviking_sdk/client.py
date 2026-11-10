@@ -4,18 +4,21 @@
 from __future__ import annotations
 
 import base64
-import contextlib
 import inspect
+import ipaddress
 import mimetypes
 import os
 import re
 import tempfile
+import threading
+from contextlib import contextmanager
 from enum import Enum
 from pathlib import Path
 from typing import (
     Any,
     Callable,
     Dict,
+    Iterator,
     List,
     Literal,
     Mapping,
@@ -184,14 +187,42 @@ def _normalize_image_input(image: Any) -> str | list[str] | None:
     return value
 
 
-# Matches a bracketed IPv6 literal used as a whole no_proxy entry, e.g.
-# "[::1]" or "[fd8b:4f84:7d32:99::1]". The trailing lookahead keeps entries
-# such as "[::1]:8080" untouched.
-_BRACKETED_IPV6_RE = re.compile(r"\[([0-9A-Fa-f:.]*:[0-9A-Fa-f:.]*)\](?=[,\s]|$)")
+# Matches a bracketed IPv6 literal in a no_proxy entry, with an optional
+# ":port" and/or "/prefix" suffix, e.g. "[::1]", "[::1]:8080" or
+# "[::1]/128". Only the bracketed address is kept: httpx has no per-port
+# no_proxy matching and no IPv6 CIDR mounts, and a bare "::1:8080" would
+# be read as the different address ::1:8080, so the port and prefix are
+# dropped rather than carried over.
+_BRACKETED_IPV6_ENTRY_RE = re.compile(
+    r"^\[(?P<address>[^\]]+)\](?::(?P<port>\d+))?(?:/(?P<prefix>\d+))?$"
+)
+
+# Guards the sanitized retry in AsyncHTTPClient.initialize: only one
+# thread at a time may build a client with the scrubbed environment, so
+# a concurrent initialize() can never observe the process environment
+# half-restored.
+_NO_PROXY_RETRY_LOCK = threading.Lock()
 
 
-@contextlib.contextmanager
-def _sanitized_no_proxy_env():
+def _sanitize_no_proxy_entry(entry: str) -> str:
+    """Return the httpx-safe form of one no_proxy entry.
+
+    A bracketed IPv6 literal is returned bare (``[::1]`` -> ``::1``) so
+    httpx 0.28 can parse it; anything else is returned unchanged,
+    including ``[localhost]`` and malformed entries such as ``[:]``.
+    """
+    match = _BRACKETED_IPV6_ENTRY_RE.match(entry.strip())
+    if match is None:
+        return entry
+    try:
+        ipaddress.IPv6Address(match.group("address"))
+    except ValueError:
+        return entry
+    return match.group("address")
+
+
+@contextmanager
+def _sanitized_no_proxy_env() -> Iterator[None]:
     """Temporarily strip brackets from IPv6 literals in no_proxy.
 
     httpx 0.28 cannot parse bracketed IPv6 entries such as ``[::1]`` in
@@ -202,14 +233,14 @@ def _sanitized_no_proxy_env():
     other hosts is left untouched.
     """
     originals: Dict[str, str] = {}
-    for key in ("no_proxy", "NO_PROXY"):
-        value = os.environ.get(key)
-        if value and "[" in value:
-            cleaned = _BRACKETED_IPV6_RE.sub(r"\1", value)
-            if cleaned != value:
-                originals[key] = value
-                os.environ[key] = cleaned
     try:
+        for key in ("no_proxy", "NO_PROXY"):
+            value = os.environ.get(key)
+            if value and "[" in value:
+                cleaned = ",".join(_sanitize_no_proxy_entry(entry) for entry in value.split(","))
+                if cleaned != value:
+                    originals[key] = value
+                    os.environ[key] = cleaned
         yield
     finally:
         for key, value in originals.items():
@@ -474,8 +505,16 @@ class AsyncHTTPClient:
         }
         if self._http_limits is not None:
             client_kwargs["limits"] = self._http_limits
-        with _sanitized_no_proxy_env():
+        try:
             self._http = httpx.AsyncClient(**client_kwargs)
+        except httpx.InvalidURL:
+            # A bracketed IPv6 literal in no_proxy/NO_PROXY makes httpx
+            # fail while parsing the environment (httpx #3221). Clean
+            # environments never take this path; only a genuinely broken
+            # env retries, once, with the brackets stripped under a lock.
+            with _NO_PROXY_RETRY_LOCK:
+                with _sanitized_no_proxy_env():
+                    self._http = httpx.AsyncClient(**client_kwargs)
         self._observer = _HTTPObserver(self)
 
     @staticmethod
