@@ -1,0 +1,17 @@
+{
+  "schemaVersion": 1,
+  "receiptId": "f02520ac-b5c9-44ab-907e-2097dfb86cf4",
+  "status": "current",
+  "command": "deliver",
+  "type": "workflow",
+  "input": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/candidate.json",
+  "output": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/dsh-failure.html",
+  "specification": {
+    "sha256": "c1e1e1dd56636d80d7f6bdc7de0c036e3b00ca66064f0b92f54cb5217b6da6b6",
+    "bytes": 6173
+  },
+  "artifact": {
+    "sha256": "3120d2054ccf264af765f66a8ccefaf8a3e047fdc1d2d07b029be344f7c1951d",
+    "bytes": 766888
+  }
+}

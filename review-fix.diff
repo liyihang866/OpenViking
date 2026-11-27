@@ -1,0 +1,329 @@
+diff --git a/sdk/python/openviking_sdk/client.py b/sdk/python/openviking_sdk/client.py
+index 150a6c4a..199dca1c 100644
+--- a/sdk/python/openviking_sdk/client.py
++++ b/sdk/python/openviking_sdk/client.py
+@@ -189,18 +189,20 @@ def _normalize_image_input(image: Any) -> str | list[str] | None:
+ 
+ # Matches a bracketed IPv6 literal in a no_proxy entry, with an optional
+ # ":port" and/or "/prefix" suffix, e.g. "[::1]", "[::1]:8080" or
+-# "[::1]/128". Only the bracketed address is kept: httpx has no per-port
+-# no_proxy matching and no IPv6 CIDR mounts, and a bare "::1:8080" would
+-# be read as the different address ::1:8080, so the port and prefix are
+-# dropped rather than carried over.
++# "[::1]/128". Only the bracketed address is kept: httpx cannot build an
++# IPv6 no_proxy mount from a bracketed literal, and a bare "::1:8080"
++# would be parsed as the different address ::1:8080. Dropping the port
++# widens the bypass to every port of that address; dropping a prefix
++# narrows a CIDR entry to the single bracketed address (e.g. "[fe80::]/10"
++# becomes "fe80::"); both limitations are intentional.
+ _BRACKETED_IPV6_ENTRY_RE = re.compile(
+     r"^\[(?P<address>[^\]]+)\](?::(?P<port>\d+))?(?:/(?P<prefix>\d+))?$"
+ )
+ 
+-# Guards the sanitized retry in AsyncHTTPClient.initialize: only one
+-# thread at a time may build a client with the scrubbed environment, so
+-# a concurrent initialize() can never observe the process environment
+-# half-restored.
++# Serializes the sanitized retry in AsyncHTTPClient.initialize so two
++# retries cannot clobber each other's saved/cleaned environment. It does
++# not make the process environment safe for other threads: they can still
++# observe the temporary sanitized window while a retry is in flight.
+ _NO_PROXY_RETRY_LOCK = threading.Lock()
+ 
+ 
+@@ -208,33 +210,62 @@ def _sanitize_no_proxy_entry(entry: str) -> str:
+     """Return the httpx-safe form of one no_proxy entry.
+ 
+     A bracketed IPv6 literal is returned bare (``[::1]`` -> ``::1``) so
+-    httpx 0.28 can parse it; anything else is returned unchanged,
+-    including ``[localhost]`` and malformed entries such as ``[:]``.
++    httpx 0.25, 0.27 and 0.28 can parse it; anything else is returned unchanged,
++    including ``[localhost]`` and malformed entries such as ``[:]``. A
++    zone id is dropped before validation because ``ipaddress`` on Python
++    3.8 cannot parse it, so ``[fe80::1%eth0]`` becomes ``fe80::1``.
+     """
+     match = _BRACKETED_IPV6_ENTRY_RE.match(entry.strip())
+     if match is None:
+         return entry
++    address = match.group("address").split("%", 1)[0]
+     try:
+-        ipaddress.IPv6Address(match.group("address"))
++        ipaddress.IPv6Address(address)
+     except ValueError:
+         return entry
+-    return match.group("address")
++    return address
++
++
++def _no_proxy_env_keys() -> Iterator[str]:
++    """Yield no_proxy/NO_PROXY keys regardless of their casing.
++
++    ``urllib.request.getproxies_environment`` lowercases every ``*_proxy``
++    key, so ``No_Proxy`` and ``no_PROXY`` are honored by httpx as well.
++    """
++    for key in list(os.environ):
++        if key.lower() == "no_proxy":
++            yield key
++
++
++def _has_sanitizable_no_proxy() -> bool:
++    """Return True when a bracketed no_proxy entry would actually change."""
++    for key in _no_proxy_env_keys():
++        value = os.environ.get(key)
++        if value and "[" in value:
++            if any(_sanitize_no_proxy_entry(entry) != entry for entry in value.split(",")):
++                return True
++    return False
+ 
+ 
+ @contextmanager
+ def _sanitized_no_proxy_env() -> Iterator[None]:
+     """Temporarily strip brackets from IPv6 literals in no_proxy.
+ 
+-    httpx 0.28 cannot parse bracketed IPv6 entries such as ``[::1]`` in
+-    ``no_proxy``/``NO_PROXY`` and raises ``InvalidURL: Invalid port: ':1]'``
+-    when a client is constructed with ``trust_env=True``. Bare IPv6
+-    literals parse fine, so remove the brackets only while the client is
+-    built and restore the original values afterwards. Proxy routing for
+-    other hosts is left untouched.
++    httpx 0.25, 0.27 and 0.28 cannot parse bracketed IPv6 entries such as ``[::1]``
++    in ``no_proxy``/``NO_PROXY`` and raises ``InvalidURL: Invalid port:
++    ':1]'`` when a client is constructed with ``trust_env=True``. Bare
++    IPv6 literals parse fine, so remove the brackets only while the
++    client is built and restore the original values afterwards. Proxy
++    routing for other hosts is left untouched.
++
++    Port and prefix suffixes are dropped (see ``_sanitize_no_proxy_entry``),
++    so a port-qualified entry bypasses the proxy for all ports of that
++    address, not just the one named; a zoned entry is reduced to its bare
++    address and will not match URLs that keep the zone.
+     """
+     originals: Dict[str, str] = {}
+     try:
+-        for key in ("no_proxy", "NO_PROXY"):
++        for key in _no_proxy_env_keys():
+             value = os.environ.get(key)
+             if value and "[" in value:
+                 cleaned = ",".join(_sanitize_no_proxy_entry(entry) for entry in value.split(","))
+@@ -509,10 +540,14 @@ class AsyncHTTPClient:
+             self._http = httpx.AsyncClient(**client_kwargs)
+         except httpx.InvalidURL:
+             # A bracketed IPv6 literal in no_proxy/NO_PROXY makes httpx
+-            # fail while parsing the environment (httpx #3221). Clean
+-            # environments never take this path; only a genuinely broken
+-            # env retries, once, with the brackets stripped under a lock.
++            # fail while parsing the environment. Retry once, only when
++            # sanitizing would change an entry, with the brackets stripped
++            # under a lock. Re-check the gate inside the lock: another
++            # retry may have the environment sanitized right now, which
++            # would hide the bracketed entry from a lock-free check.
+             with _NO_PROXY_RETRY_LOCK:
++                if not _has_sanitizable_no_proxy():
++                    raise
+                 with _sanitized_no_proxy_env():
+                     self._http = httpx.AsyncClient(**client_kwargs)
+         self._observer = _HTTPObserver(self)
+diff --git a/sdk/python/tests/test_no_proxy_ipv6.py b/sdk/python/tests/test_no_proxy_ipv6.py
+index 7651ba01..6beb5ded 100644
+--- a/sdk/python/tests/test_no_proxy_ipv6.py
++++ b/sdk/python/tests/test_no_proxy_ipv6.py
+@@ -1,14 +1,27 @@
+ # Copyright (c) 2026 Beijing Volcano Engine Technology Co., Ltd.
+ # SPDX-License-Identifier: AGPL-3.0
+ 
++import asyncio
+ import os
+ import threading
++import time
++from contextlib import contextmanager
+ 
++import httpx
++import openviking_sdk.client as client_module
+ import pytest
+ from openviking_sdk import AsyncHTTPClient, SyncHTTPClient
+ from openviking_sdk.client import _sanitized_no_proxy_env
+ 
+ 
++def _clear_no_proxy_env(monkeypatch):
++    # Case-insensitive platforms (Windows) collapse these keys, so remove
++    # every casing variant rather than only the two canonical spellings.
++    for key in list(os.environ):
++        if key.lower() == "no_proxy":
++            monkeypatch.delenv(key, raising=False)
++
++
+ @pytest.mark.parametrize(
+     "value, expected",
+     [
+@@ -20,13 +33,14 @@ from openviking_sdk.client import _sanitized_no_proxy_env
+         ("[::ffff:127.0.0.1]", "::ffff:127.0.0.1"),
+         ("[localhost]", "[localhost]"),
+         ("localhost,127.0.0.1", "localhost,127.0.0.1"),
+-        # A port suffix is dropped: httpx has no per-port no_proxy
+-        # matching, and "::1:8080" would be read as a different address.
++        # A port suffix is dropped: a bare "::1:8080" would be read as a
++        # different IPv6 address, and the bypass then covers every port
++        # of ::1, not just 8080.
+         ("[::1]:8080", "::1"),
+         ("[::1]:8080,localhost", "::1,localhost"),
+-        # Zone IDs survive; a CIDR prefix is dropped (httpx has no IPv6
+-        # CIDR mounts, and "::1/128" still crashes it).
+-        ("[fe80::1%eth0]", "fe80::1%eth0"),
++        # Zone IDs are dropped (Python 3.8's ipaddress rejects them), and
++        # a CIDR prefix is dropped (httpx has no IPv6 CIDR mounts).
++        ("[fe80::1%eth0]", "fe80::1"),
+         ("[::1]/128", "::1"),
+         # Malformed entries are left alone, never rewritten.
+         ("[:]", "[:]"),
+@@ -50,11 +64,30 @@ def test_sanitized_no_proxy_env_restores_on_error(monkeypatch):
+     assert os.environ["NO_PROXY"] == "[::1]"
+ 
+ 
++@pytest.mark.asyncio
++async def test_invalid_base_url_does_not_retry_without_bracketed_no_proxy(monkeypatch):
++    # A bad base URL also raises httpx.InvalidURL; it must not take the
++    # no_proxy retry path when the environment has no bracketed entry.
++    _clear_no_proxy_env(monkeypatch)
++    calls = []
++
++    @contextmanager
++    def _tracking_env():
++        calls.append(True)
++        yield
++
++    monkeypatch.setattr(client_module, "_sanitized_no_proxy_env", _tracking_env)
++    client = AsyncHTTPClient(url="http://[::1")
++    with pytest.raises(httpx.InvalidURL):
++        await client.initialize()
++    assert calls == []
++
++
+ @pytest.mark.asyncio
+ @pytest.mark.parametrize("client_type", [AsyncHTTPClient, SyncHTTPClient])
+ async def test_initialize_with_bracketed_ipv6_no_proxy(monkeypatch, client_type):
+-    # httpx 0.28 raises "InvalidURL: Invalid port: ':1]'" when no_proxy
+-    # contains a bracketed IPv6 literal such as [::1].
++    # httpx 0.25, 0.27 and 0.28 raise "InvalidURL: Invalid port: ':1]'"
++    # when no_proxy contains a bracketed IPv6 literal such as [::1].
+     monkeypatch.setenv("no_proxy", "[::1]")
+     monkeypatch.setenv("NO_PROXY", "[fd8b:4f84:7d32:99::1]")
+     client = client_type(url="http://127.0.0.1:1933", api_key="test-key")
+@@ -67,9 +100,12 @@ async def test_initialize_with_bracketed_ipv6_no_proxy(monkeypatch, client_type)
+         assert async_client._http is not None
+     finally:
+         await async_client.close()
+-    # initialize() must not rewrite the process environment.
+-    assert os.environ["no_proxy"] == "[::1]"
+-    assert os.environ["NO_PROXY"] == "[fd8b:4f84:7d32:99::1]"
++    # initialize() must not rewrite the process environment. Windows
++    # stores env keys uppercase and collapses the two spellings into one
++    # entry, so only assert both values on case-sensitive platforms.
++    if os.name != "nt":
++        assert os.environ["no_proxy"] == "[::1]"
++        assert os.environ["NO_PROXY"] == "[fd8b:4f84:7d32:99::1]"
+ 
+ 
+ @pytest.mark.asyncio
+@@ -104,6 +140,8 @@ async def test_initialize_with_plain_proxy_env_honored(monkeypatch, client_type)
+     [
+         {"no_proxy": "[::1]:8080"},
+         {"NO_PROXY": "[::1]"},
++        {"No_Proxy": "[::1]"},
++        {"no_PROXY": "[::1]"},
+         {"no_proxy": "localhost,[::1],[fe80::1%eth0],example.com"},
+     ],
+ )
+@@ -114,8 +152,9 @@ async def test_initialize_with_bracketed_ipv6_no_proxy_variants(monkeypatch, cli
+     # address instead).
+     for key, value in env.items():
+         monkeypatch.setenv(key, value)
+-    for key in ("no_proxy", "NO_PROXY"):
+-        if key not in env:
++    expected_keys = {key.lower() for key in env}
++    for key in list(os.environ):
++        if key.lower() == "no_proxy" and key.lower() not in expected_keys:
+             monkeypatch.delenv(key, raising=False)
+     client = client_type(url="http://127.0.0.1:1933", api_key="test-key")
+     async_client = client if client_type is AsyncHTTPClient else client._async_client
+@@ -130,7 +169,7 @@ async def test_initialize_with_bracketed_ipv6_no_proxy_variants(monkeypatch, cli
+         }
+         assert "all://[::1]" in mounts and mounts["all://[::1]"] is None
+         if "fe80::1" in "".join(env.values()):
+-            assert "all://[fe80::1%eth0]" in mounts and mounts["all://[fe80::1%eth0]"] is None
++            assert "all://[fe80::1]" in mounts and mounts["all://[fe80::1]"] is None
+     finally:
+         await async_client.close()
+     for key, value in env.items():
+@@ -138,9 +177,10 @@ async def test_initialize_with_bracketed_ipv6_no_proxy_variants(monkeypatch, cli
+ 
+ 
+ def test_initialize_with_bracketed_ipv6_no_proxy_concurrent(monkeypatch):
+-    # Threads initializing at once must all succeed: the sanitized retry
+-    # holds a lock, so no thread can observe the process environment
+-    # half-restored while another thread is building its client.
++    # SyncHTTPClient submissions run on the SDK's shared worker loop, so
++    # this exercises concurrent submissions, not concurrent mutation of
++    # the environment. The lock keeps retries from clobbering each
++    # other's saved values; it does not protect unrelated readers.
+     monkeypatch.setenv("no_proxy", "[::1]")
+     errors: list[BaseException] = []
+ 
+@@ -159,5 +199,58 @@ def test_initialize_with_bracketed_ipv6_no_proxy_concurrent(monkeypatch):
+         thread.start()
+     for thread in threads:
+         thread.join(timeout=30)
++    assert all(not thread.is_alive() for thread in threads)
++    assert not errors
++    assert os.environ["no_proxy"] == "[::1]"
++
++
++def test_initialize_rechecks_no_proxy_gate_under_retry_lock(monkeypatch):
++    # Regression: a thread whose first construction failed must not check
++    # the gate while another retry has the environment sanitized, or it
++    # sees no "[" and re-raises instead of waiting and retrying.
++    _clear_no_proxy_env(monkeypatch)
++    monkeypatch.setenv("no_proxy", "::1")  # another retry's sanitized window
++    first_call = threading.Event()
++    calls = 0
++    calls_lock = threading.Lock()
++    observed = []
++    errors: list[BaseException] = []
++
++    class FakeAsyncClient:
++        def __init__(self, **kwargs):
++            nonlocal calls
++            with calls_lock:
++                calls += 1
++                call_number = calls
++            observed.append(os.environ.get("no_proxy"))
++            if call_number == 1:
++                first_call.set()
++                raise httpx.InvalidURL("Invalid port: ':1]'")
++            # The retry is constructed while no_proxy is sanitized.
++
++    monkeypatch.setattr(client_module.httpx, "AsyncClient", FakeAsyncClient)
++
++    def _initialize() -> None:
++        try:
++            asyncio.run(AsyncHTTPClient(url="http://127.0.0.1:1933").initialize())
++        except BaseException as exc:  # noqa: BLE001 - collected for the assertion
++            errors.append(exc)
++
++    retry_lock = client_module._NO_PROXY_RETRY_LOCK
++    retry_lock.acquire()
++    thread = threading.Thread(target=_initialize)
++    thread.start()
++    try:
++        assert first_call.wait(5)
++        # Let the old gate-before-lock code observe the sanitized env and
++        # raise; the fixed code blocks on the lock here instead.
++        time.sleep(0.1)
++        os.environ["no_proxy"] = "[::1]"
++    finally:
++        retry_lock.release()
++    thread.join(timeout=10)
++    assert not thread.is_alive()
+     assert not errors
++    assert calls == 2
++    assert observed == ["::1", "::1"]
+     assert os.environ["no_proxy"] == "[::1]"

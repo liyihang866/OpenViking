@@ -1,0 +1,118 @@
+{
+  "schemaVersion": 1,
+  "ok": true,
+  "command": "finalize",
+  "status": "pass",
+  "type": "workflow",
+  "quality": "showcase",
+  "specification": {
+    "path": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/candidate.json",
+    "sha256": "c1e1e1dd56636d80d7f6bdc7de0c036e3b00ca66064f0b92f54cb5217b6da6b6",
+    "bytes": 6173
+  },
+  "artifact": {
+    "path": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/dsh-failure.html",
+    "sha256": "3120d2054ccf264af765f66a8ccefaf8a3e047fdc1d2d07b029be344f7c1951d",
+    "bytes": 766888
+  },
+  "gates": {
+    "validate": "pass",
+    "deliver": "pass",
+    "check": "pass",
+    "browser-check": "pass"
+  },
+  "diagnostics": [],
+  "diagnosticSummary": {
+    "total": 0,
+    "shown": 0,
+    "truncated": false
+  },
+  "evidence": {
+    "receipt": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/dsh-failure.finalize.json",
+    "summaryReceipt": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/dsh-failure.finalize-summary.json",
+    "browserCheckReceipt": "/Users/lyihang/ProjectEngineering/opensource-projects/OpenViking/.archify/workflow-dsh-request-failure-20261125-154245/dsh-failure.browser-check.json"
+  },
+  "update": {
+    "status": "update_available",
+    "installedVersion": "3.0.1",
+    "availableVersion": "3.3.1",
+    "releaseNotes": "https://github.com/tt-a1i/archify/releases/tag/v3.3.1",
+    "severity": "normal",
+    "checkedAt": "2026-11-25T07:45:43.843Z",
+    "source": "cache",
+    "noticeRequired": true,
+    "noticeText": "Archify update: 3.0.1 → 3.3.1. A previous check at 2026-11-25T07:45:43.843Z found a newer release. Release notes: https://github.com/tt-a1i/archify/releases/tag/v3.3.1. The installed Skill has not changed; ask to snooze or ignore this reminder.",
+    "eventKey": "archify@sha256:b92b4d55446966fd74e5338a45d6de9a7a1b194420cd5eb14d2cdc39f1053b80"
+  },
+  "visualReview": "not-requested",
+  "durationMs": 7592,
+  "visualReviewRecommendation": {
+    "action": "inspect-route-readability",
+    "signals": {
+      "routesOverSuggestedBends": 3,
+      "routesOverSuggestedStretch": 1
+    },
+    "reason": "Automated gates passed, but crossings or detours still need perceptual review before claiming visual quality.",
+    "affectedRoutes": {
+      "crossings": [],
+      "detours": [
+        {
+          "relationship": {
+            "id": "e-free-wait",
+            "from": "free",
+            "to": "wait",
+            "label": "无响应",
+            "collectionIndex": 3,
+            "artifactIndex": 4
+          },
+          "bends": 3,
+          "stretch": 1.319
+        },
+        {
+          "relationship": {
+            "id": "e-router-free",
+            "from": "router",
+            "to": "free",
+            "label": "auto failover",
+            "collectionIndex": 7,
+            "artifactIndex": 8
+          },
+          "bends": 4,
+          "stretch": 1.124
+        },
+        {
+          "relationship": {
+            "id": "e-sched-build",
+            "from": "schedule",
+            "to": "build",
+            "label": "触发 turn",
+            "collectionIndex": 9,
+            "artifactIndex": 10
+          },
+          "bends": 3,
+          "stretch": 1.131
+        },
+        {
+          "relationship": {
+            "id": "e-wait-retry",
+            "from": "wait",
+            "to": "retry",
+            "label": "超时重试 ×5",
+            "collectionIndex": 10,
+            "artifactIndex": 11
+          },
+          "bends": 2,
+          "stretch": 1.47
+        }
+      ],
+      "truncated": false
+    },
+    "hints": [
+      "free → wait needs 3 bends: move node free or wait so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "router → free needs 4 bends: move node router or free so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "schedule → build needs 3 bends: move node schedule or build so they share a row or column with matching centers, or sit diagonally with a clear corner.",
+      "wait → retry needs 2 bends: move node wait or retry so they share a row or column with matching centers, or sit diagonally with a clear corner."
+    ],
+    "repair": "Trace these relationships at the desktop viewport. For Architecture, use references/architecture-layout-repair.md: reflow a blocked main path or tangled connected scene, and repair an isolated defect locally only when the surrounding composition is accepted. Preserve all semantic content and user-fixed geometry. Rerun finalize once after the edit."
+  }
+}

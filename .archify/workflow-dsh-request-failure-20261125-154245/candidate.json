@@ -1,0 +1,286 @@
+{
+  "schema_version": 2,
+  "diagram_type": "workflow",
+  "meta": {
+    "title": "DSH 定时会话失败全流程：10 张截图如何烧掉每个早晨",
+    "subtitle": "病根在历史附件，防线被禁用，渠道放大损失，重试烧时间，全程静默",
+    "locale": "zh-CN",
+    "quality_profile": "showcase",
+    "output": ".archify/workflow-dsh-request-failure-20261125-154245/dsh-failure.html"
+  },
+  "lanes": [
+    {
+      "id": "trigger",
+      "label": "触发与遗产"
+    },
+    {
+      "id": "dsh",
+      "label": "DSH 运行时"
+    },
+    {
+      "id": "channels",
+      "label": "模型渠道"
+    },
+    {
+      "id": "notify",
+      "label": "结局与感知",
+      "variant": "exception"
+    }
+  ],
+  "phases": [
+    {
+      "id": "p1",
+      "label": "触发与遗产",
+      "fromCol": 0,
+      "toCol": 1
+    },
+    {
+      "id": "p2",
+      "label": "请求与防线",
+      "fromCol": 2,
+      "toCol": 3,
+      "variant": "emphasis"
+    },
+    {
+      "id": "p3",
+      "label": "渠道分化",
+      "fromCol": 4,
+      "toCol": 4
+    },
+    {
+      "id": "p4",
+      "label": "消耗与静默",
+      "fromCol": 5,
+      "toCol": 5,
+      "variant": "dashed"
+    }
+  ],
+  "mainPath": [
+    "schedule",
+    "build",
+    "router",
+    "free",
+    "wait",
+    "retry",
+    "failend"
+  ],
+  "nodes": [
+    {
+      "id": "schedule",
+      "lane": "trigger",
+      "col": 0,
+      "type": "external",
+      "label": "每日 09:30 定时任务",
+      "sublabel": "同会话连跑 40+ 天",
+      "tag": "PR 检查",
+      "width": 132
+    },
+    {
+      "id": "history",
+      "lane": "trigger",
+      "col": 1,
+      "type": "database",
+      "label": "会话历史库",
+      "sublabel": "10 张截图 ≈1.68M 留存",
+      "tag": "附件不清",
+      "width": 136
+    },
+    {
+      "id": "compact",
+      "lane": "dsh",
+      "col": 1,
+      "type": "security",
+      "label": "自动压缩防线",
+      "sublabel": "已装但被 bili 禁用",
+      "tag": "54 天未触发",
+      "width": 136
+    },
+    {
+      "id": "build",
+      "lane": "dsh",
+      "col": 2,
+      "type": "backend",
+      "label": "构造请求",
+      "sublabel": "meter 97.6% 仍放行",
+      "tag": "body ≈1.86M",
+      "width": 136
+    },
+    {
+      "id": "router",
+      "lane": "dsh",
+      "col": 3,
+      "type": "messagebus",
+      "label": "模型路由",
+      "sublabel": "网关声明窗口 1M",
+      "tag": "声明全信",
+      "width": 132
+    },
+    {
+      "id": "official",
+      "lane": "channels",
+      "col": 3,
+      "type": "cloud",
+      "label": "官方渠道",
+      "sublabel": "9 秒 413 精确报数",
+      "tag": "egress fuse",
+      "width": 132
+    },
+    {
+      "id": "free",
+      "lane": "channels",
+      "col": 4,
+      "type": "cloud",
+      "label": "免费渠道",
+      "sublabel": "qoder/raccoon 挂死",
+      "tag": "只挂不答",
+      "width": 132
+    },
+    {
+      "id": "wait",
+      "lane": "dsh",
+      "col": 4,
+      "type": "backend",
+      "label": "干等首 token",
+      "sublabel": "idle 超时 600s",
+      "tag": "10 分钟",
+      "width": 132
+    },
+    {
+      "id": "retry",
+      "lane": "dsh",
+      "col": 5,
+      "type": "messagebus",
+      "label": "llmRetry ×5",
+      "sublabel": "同 body 重发 44–60 分钟",
+      "width": 136
+    },
+    {
+      "id": "failend",
+      "lane": "notify",
+      "col": 5,
+      "type": "security",
+      "label": "turn 失败结束",
+      "sublabel": "无外部通知",
+      "tag": "静默",
+      "width": 132
+    }
+  ],
+  "edges": [
+    {
+      "id": "e-sched-build",
+      "from": "schedule",
+      "to": "build",
+      "label": "触发 turn",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e-hist-build",
+      "from": "history",
+      "to": "build",
+      "label": "全量重发",
+      "variant": "dashed"
+    },
+    {
+      "id": "e-compact-build",
+      "from": "compact",
+      "to": "build",
+      "label": "被禁放行",
+      "variant": "dashed",
+      "role": "error"
+    },
+    {
+      "id": "e-build-router",
+      "from": "build",
+      "to": "router",
+      "label": "1.86M body",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e-router-official",
+      "from": "router",
+      "to": "official",
+      "label": "自救切官方",
+      "variant": "dashed",
+      "role": "branch"
+    },
+    {
+      "id": "e-router-free",
+      "from": "router",
+      "to": "free",
+      "label": "auto failover",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e-official-fail",
+      "from": "official",
+      "to": "failend",
+      "label": "9 秒 413",
+      "variant": "dashed",
+      "role": "error"
+    },
+    {
+      "id": "e-free-wait",
+      "from": "free",
+      "to": "wait",
+      "label": "无响应",
+      "variant": "dashed",
+      "role": "error"
+    },
+    {
+      "id": "e-wait-retry",
+      "from": "wait",
+      "to": "retry",
+      "label": "超时重试 ×5",
+      "variant": "emphasis",
+      "role": "main"
+    },
+    {
+      "id": "e-retry-fail",
+      "from": "retry",
+      "to": "failend",
+      "label": "5 次耗尽",
+      "variant": "dashed",
+      "role": "error"
+    },
+    {
+      "id": "e-fail-sched",
+      "from": "failend",
+      "to": "schedule",
+      "label": "次日照常再来",
+      "variant": "dashed",
+      "role": "return"
+    }
+  ],
+  "cards": [
+    {
+      "dot": "cyan",
+      "title": "体积账（官方 413 精确报数）",
+      "items": [
+        "文本 163,669 · tools 12,570 · system 5,110",
+        "截图 base64 1,676,107（误差 0.5%）",
+        "总计 1,857,456 vs 窗口 1,048,576"
+      ]
+    },
+    {
+      "dot": "rose",
+      "title": "关键判据",
+      "items": [
+        "usage 峰值仅 205K（不含图片）",
+        "9 图成功，10 图全挂",
+        "起点 11-24 11:45 第 10 张图入史"
+      ]
+    },
+    {
+      "dot": "cyan",
+      "title": "已做与待做",
+      "items": [
+        "止血：任务改 new_once 已生效",
+        "治本：恢复自动压缩 / 清图",
+        "issue 待提：重发 5 遍 + 无通知"
+      ]
+    }
+  ]
+}
